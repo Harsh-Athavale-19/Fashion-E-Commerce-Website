@@ -1,0 +1,379 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Get a free hosted Postgres database in seconds: `npx create-db`
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Role {
+  USER
+  ADMIN
+}
+
+enum Category {
+  MEN
+  WOMEN
+}
+
+enum ProductType {
+  // Shared by Men and Women
+  SHIRTS
+  T_SHIRTS
+  JEANS
+  TROUSERS
+  HOODIES
+  SWEATSHIRTS
+  JACKETS
+  SHORTS
+  ETHNIC_WEAR
+  // Women only
+  TOPS
+  DRESSES
+  SKIRTS
+  CO_ORD_SETS
+}
+
+enum Size {
+  XS
+  S
+  M
+  L
+  XL
+  XXL
+}
+
+enum PaymentMethod {
+  STRIPE
+  CASH_ON_DELIVERY
+}
+
+enum PaymentStatus {
+  PENDING
+  PAID
+  FAILED
+  REFUNDED
+}
+
+enum OrderStatus {
+  PENDING
+  PROCESSING
+  SHIPPED
+  DELIVERED
+  CANCELLED
+}
+
+model User {
+  id            String    @id
+  name          String
+  email         String
+  emailVerified Boolean   @default(false)
+  image         String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  sessions      Session[]
+  accounts      Account[]
+
+  phone String?
+  role  Role    @default(USER)
+
+  addresses      Address[]
+  orders         Order[]
+  checkoutDrafts CheckoutDraft[]
+
+  @@unique([email])
+  @@map("user")
+}
+
+model Session {
+  id        String   @id
+  expiresAt DateTime
+  token     String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  ipAddress String?
+  userAgent String?
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([token])
+  @@index([userId])
+  @@map("session")
+}
+
+model Account {
+  id                    String    @id
+  accountId             String
+  providerId            String
+  userId                String
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@index([userId])
+  @@map("account")
+}
+
+model Verification {
+  id         String   @id
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([identifier])
+  @@map("verification")
+}
+
+model Address {
+  id String @id @default(cuid())
+
+  firstName String
+  lastName  String
+
+  phone String
+
+  street     String
+  city       String
+  state      String
+  postalCode String?
+  country    String
+
+  isDefault Boolean @default(false)
+
+  // true = frozen copy of the address typed at checkout, owned by one order.
+  // Never edited by "edit profile", so old orders keep their original address.
+  isSnapshot Boolean @default(false)
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  orders Order[]
+
+  @@index([userId, isDefault])
+
+  @@map("address")
+}
+
+model Product {
+  id String @id @default(cuid())
+
+  name        String
+  description String
+
+  // Selling price a customer pays, GST INCLUDED (like an MRP). The GST rate is
+  // worked out from this price (see lib/gst.ts), so there is no rate column.
+  price Decimal @db.Decimal(10, 2)
+
+  // HSN code printed on the GST invoice (4-8 digits). Ask your CA for the right code.
+  hsnCode String?
+
+  // DEPRECATED: no longer read or written. Stock now lives on ProductVariant
+  // (one row per size + color). Kept for one release so you can roll back;
+  // drop this column once everything is verified.
+  stock Int @default(0)
+
+  category    Category
+  productType ProductType
+
+  bestSeller Boolean @default(false)
+
+  // Set instead of deleting when a product already appears in orders.
+  // Archived products are hidden from the store but old orders keep working.
+  archivedAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  images ProductImage[]
+  sizes  ProductSize[]
+  colors ProductColor[]
+
+  variants ProductVariant[]
+
+  orderItems OrderItem[]
+
+  @@index([archivedAt, createdAt])
+  @@index([category, productType])
+  @@index([bestSeller])
+  @@map("product")
+}
+
+model ProductImage {
+  id String @id @default(cuid())
+
+  imageUrl  String
+  publicId  String
+  productId String
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  // Display order, lowest first. The first image is the product's main image.
+  // Existing rows get 0 and keep their old (createdAt) order as the tie-break.
+  position Int @default(0)
+
+  createdAt DateTime @default(now())
+
+  @@index([productId, position])
+  @@map("productImage")
+}
+
+model ProductSize {
+  id String @id @default(cuid())
+
+  size Size
+
+  productId String
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+
+  @@index([productId])
+  @@map("productSize")
+}
+
+// One row per purchasable combination (size + color) with its own stock.
+// ProductSize / ProductColor remain the "option lists" shown on the product page.
+model ProductVariant {
+  id String @id @default(cuid())
+
+  size  Size
+  color String // matches ProductColor.name
+  stock Int    @default(0)
+
+  productId String
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([productId, size, color])
+  @@map("productVariant")
+}
+
+model ProductColor {
+  id String @id @default(cuid())
+
+  name  String
+  value String
+
+  productId String
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+
+  @@index([productId])
+  @@map("productColor")
+}
+
+model Order {
+  id Int @id @default(autoincrement())
+
+  orderNumber String @unique
+
+  stripeSessionId String? @unique
+  paymentIntentId String? // for refunds
+
+
+  // true  = subtotal and shipping already INCLUDE GST; `tax` is the GST contained
+  //         in them, so total = subtotal + shipping.
+  // false = old orders where `tax` was added on top of the subtotal.
+  taxIncluded Boolean @default(false)
+
+  subtotal Decimal @db.Decimal(10, 2)
+  shipping Decimal @db.Decimal(10, 2)
+  // 1 Mumbai, 2 Near Mumbai, 3 Rest of Maharashtra, 4 Rest of India (see lib/shipping.ts).
+  // null = order placed before shipping zones existed.
+  shippingZone Int?
+  tax      Decimal @db.Decimal(10, 2)
+  total    Decimal @db.Decimal(10, 2)
+
+  paymentMethod PaymentMethod
+  paymentStatus PaymentStatus @default(PENDING)
+
+  status OrderStatus @default(PENDING)
+
+  paidAt      DateTime?
+  shippedAt   DateTime?
+  deliveredAt DateTime?
+  cancelledAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id])
+
+  addressId String
+  address   Address @relation(fields: [addressId], references: [id])
+
+  items OrderItem[]
+
+  @@index([userId, createdAt])
+  @@index([status])
+  @@index([createdAt])
+  @@map("order")
+}
+
+model OrderItem {
+  id String @id @default(cuid())
+
+  quantity Int
+  price    Decimal @db.Decimal(10, 2)
+
+  size  String
+  color String
+
+  // Snapshot at purchase time: order history must not change when a product
+  // is renamed or its photos replaced. "" = row created before snapshots existed.
+  productName String  @default("")
+  imageUrl    String?
+
+  // GST snapshot (null on orders placed before GST was tracked per item).
+  gstRate   Int?
+  hsnCode   String?
+  taxAmount Decimal? @db.Decimal(10, 2) // GST contained in price x quantity
+
+  orderId Int
+  order   Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  productId String
+  product   Product @relation(fields: [productId], references: [id])
+
+  createdAt DateTime @default(now())
+
+  @@index([orderId])
+  @@index([productId])
+  @@map("orderItem")
+}
+
+// Cart + address saved server-side before redirecting to Stripe. Stripe metadata
+// is limited to 500 chars per value, so only the draft id goes in metadata.
+model CheckoutDraft {
+  id String @id @default(cuid())
+
+  shippingAddress Json
+  cartItems       Json
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@index([createdAt])
+  @@map("checkoutDraft")
+}
